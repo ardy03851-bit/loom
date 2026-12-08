@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>__TITLE__</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f4f1; --panel:#ffffff; --line:#e2e2dc; --text:#1b1f21; --muted:#6c7477; --accent:#2f6f6b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111719; --panel:#192124; --line:#283234; --text:#e9eeee; --muted:#94a0a2; --accent:#7fb3a8; } }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+  main { max-width: 660px; margin: 0 auto; padding: 28px 18px 120px; }
+  h1 { font-size: 1.5rem; letter-spacing:-0.02em; margin: 0 0 4px; }
+  .sub { color: var(--muted); font-size: 0.85rem; margin: 0 0 22px; }
+  #chat { display: flex; flex-direction: column; gap: 10px; min-height: 40vh; }
+  .b { max-width: 84%; padding: 11px 14px; border-radius: 18px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.97rem; }
+  .me { align-self: flex-end; background: var(--accent); color: #fff; border-bottom-right-radius: 6px; }
+  .bot { align-self: flex-start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 6px; }
+  .bot .meta { display:block; margin-top:6px; font-size:0.68rem; color: var(--muted); }
+  form { position: fixed; left: 0; right: 0; bottom: 0; padding: 12px 18px calc(14px + env(safe-area-inset-bottom)); background: linear-gradient(to top, var(--bg) 60%, transparent); }
+  .row { display:flex; gap:8px; max-width: 660px; margin: 0 auto; }
+  input[type=text] { flex:1; font:inherit; padding: 13px 15px; border-radius: 24px; border:1px solid var(--line); background: var(--panel); color: var(--text); outline:none; }
+  input[type=text]:focus { border-color: var(--accent); }
+  button { font:inherit; font-weight:600; padding: 0 20px; min-height: 46px; border-radius: 999px; border:0; background: var(--accent); color:#fff; }
+  .row.small { font-size: 0.8rem; color: var(--muted); align-items:center; justify-content:flex-end; gap:10px; padding-bottom: 6px; }
+  footer { margin-top: 30px; font-size: 0.75rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>__TITLE__</h1>
+  <p class="sub">__SUBTITLE__</p>
+  <div id="chat"></div>
+  <footer>Runs entirely on this device. Open this file anytime — no internet needed.</footer>
+</main>
+<form id="composer">
+  <div class="row small" id="temprow" hidden>
+    <label for="temp">Temperature <span id="tempv">0.75</span></label>
+    <input type="range" id="temp" min="0.2" max="1.4" step="0.05" value="0.75" style="width:130px">
+  </div>
+  <div class="row">
+    <input type="text" id="msg" placeholder="Say something" autocomplete="off" enterkeyhint="send">
+    <button type="submit" id="send">Send</button>
+  </div>
+</form>
+<script id="model-json" type="application/json">__MODEL__</script>
+<script>
+/*INFER-START*/
+var TOKEN_RE = /[\p{L}\p{N}']+/gu;
+function tokenize(s) {
+  var out = [], m; var re = new RegExp(TOKEN_RE.source, 'gu');
+  s = String(s).toLowerCase();
+  while ((m = re.exec(s))) out.push(m[0]);
+  return out;
+}
+function hashStr(str) {
+  var h = 0x811c9dc5;
+  for (var i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+  }
+  return h >>> 0;
+}
+function featurize(text, dim) {
+  var toks = tokenize(text);
+  var seen = new Map();
+  function add(key, w) {
+    var hsh = hashStr(key);
+    var idx = hsh % dim;
+    var sign = (hsh >>> 16) & 1 ? 1 : -1;
+    seen.set(idx, (seen.get(idx) || 0) + sign * w);
+  }
+  for (var i = 0; i < toks.length; i++) {
+    var t = toks[i];
+    add('u:' + t, 1);
+    if (i + 1 < toks.length) add('b:' + t + '_' + toks[i + 1], 0.6);
+    if (t.length >= 3) {
+      var p = '^' + t + '$';
+      for (var k = 0; k + 3 <= p.length; k++) add('c:' + p.slice(k, k + 3), 0.35);
+    }
+  }
+  var idx2 = new Int32Array(seen.size), val = new Float32Array(seen.size), n = 0;
+  seen.forEach(function (v, key) { idx2[n] = key; val[n] = v; n++; });
+  return { idx: idx2, val: val };
+}
+function b64ToF32(str) {
+  var bin = atob(str);
+  var u8 = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Float32Array(u8.buffer);
+}
+function encodeVec(feats, W1, b1, W2, b2, hidden, emb) {
+  var h = new Float32Array(hidden);
+  for (var j = 0; j < hidden; j++) h[j] = b1[j];
+  for (var f = 0; f < feats.idx.length; f++) {
+    var base = feats.idx[f] * hidden, w = feats.val[f];
+    for (var j2 = 0; j2 < hidden; j2++) h[j2] += w * W1[base + j2];
+  }
+  for (var j3 = 0; j3 < hidden; j3++) h[j3] = Math.tanh(h[j3]);
+  var raw = new Float32Array(emb);
+  raw.set(b2);
+  for (var k = 0; k < hidden; k++) {
+    var hk = h[k]; if (hk === 0) continue;
+    var b = k * emb;
+    for (var e = 0; e < emb; e++) raw[e] += hk * W2[b + e];
+  }
+  var sq = 0;
+  for (var e2 = 0; e2 < emb; e2++) sq += raw[e2] * raw[e2];
+  var norm = Math.sqrt(sq) + 1e-8, v = new Float32Array(emb);
+  for (var e3 = 0; e3 < emb; e3++) v[e3] = raw[e3] / norm;
+  return v;
+}
+function dot2(a, b) { var s = 0; for (var i = 0; i < a.length; i++) s += a[i] * b[i]; return s; }
+
+function prepareChat(model) {
+  var w = model.weights, cfg = model.cfg;
+  var q = { W1: b64ToF32(w.q[0]), b1: b64ToF32(w.q[1]), W2: b64ToF32(w.q[2]), b2: b64ToF32(w.q[3]) };
+  var r = { W1: b64ToF32(w.r[0]), b1: b64ToF32(w.r[1]), W2: b64ToF32(w.r[2]), b2: b64ToF32(w.r[3]) };
+  var pairs = model.pairs;
+  var rvecs = pairs.map(function (p) {
+    return encodeVec(featurize(p.output, cfg.dim), r.W1, r.b1, r.W2, r.b2, cfg.hidden, cfg.emb);
+  });
+  // lexical index
+  var df = new Map(), docs = pairs.map(function (p) {
+    var toks = tokenize(p.input), tf = new Map();
+    toks.forEach(function (t) { tf.set(t, (tf.get(t) || 0) + 1); });
+    tf.forEach(function (_c, t) { df.set(t, (df.get(t) || 0) + 1); });
+    return tf;
+  });
+  var N = Math.max(1, docs.length);
+  var vecs = docs.map(function (tf) {
+    var v = new Map(), n = 0;
+    tf.forEach(function (c, t) {
+      var idf = Math.log((N + 1) / ((df.get(t) || 0) + 0.5));
+      var wgt = (1 + Math.log(c)) * idf;
+      v.set(t, wgt); n += wgt * wgt;
+    });
+    n = Math.sqrt(n) || 1;
+    v.forEach(function (wgt, t) { v.set(t, wgt / n); });
+    return v;
+  });
+  return { q: q, r: r, rvecs: rvecs, vecs: vecs, df: df, N: N, cfg: cfg, pairs: pairs };
+}
+
+function lexicalScore(text, i, ix) {
+  var toks = tokenize(text);
+  if (!toks.length) return 0;
+  var qv = new Map();
+  for (var i2 = 0; i2 < toks.length; i2++) {
+    var t = toks[i2];
+    if (!ix.df.has(t)) continue;
+    var idf = Math.log((ix.N + 1) / ((ix.df.get(t) || 0) + 0.5));
+    var count = toks.filter(function (x) { return x === t; }).length;
+    qv.set(t, (1 + Math.log(1 + count)) * idf);
+  }
+  var n = 0;
+  qv.forEach(function (w) { n += w * w; });
+  n = Math.sqrt(n) || 1;
+  var s = 0, dv = ix.vecs[i];
+  qv.forEach(function (w, t) { s += (w / n) * (dv.get(t) || 0); });
+  return s;
+}
+
+function inferChat(prepared, text) {
+  var cfg = prepared.cfg;
+  var qv = encodeVec(featurize(text, cfg.dim), prepared.q.W1, prepared.q.b1, prepared.q.W2, prepared.q.b2, cfg.hidden, cfg.emb);
+  var best = -Infinity, id = -1;
+  for (var i = 0; i < prepared.pairs.length; i++) {
+    var neural = dot2(qv, prepared.rvecs[i]);
+    var lex = lexicalScore(text, i, prepared);
+    var score = neural * 0.62 + lex * 0.38;
+    if (score > best) { best = score; id = i; }
+  }
+  var toks = tokenize(text).length;
+  return { text: prepared.pairs[id].output, score: toks <= 2 ? best * 0.9 : best, id: id };
+}
+
+function softmaxArr(logits) {
+  var mx = -Infinity, i;
+  for (i = 0; i < logits.length; i++) if (logits[i] > mx) mx = logits[i];
+  var sum = 0, p = new Float32Array(logits.length);
+  for (i = 0; i < logits.length; i++) { p[i] = Math.exp(logits[i] - mx); sum += p[i]; }
+  for (i = 0; i < p.length; i++) p[i] /= (sum || 1e-9);
+  return p;
+}
+
+function prepareText(model) {
+  var w = model.weights;
+  return {
+    cfg: model.cfg,
+    vocab: model.vocab,
+    E: b64ToF32(w.E), W1: b64ToF32(w.W1), b1: b64ToF32(w.b1), W2: b64ToF32(w.W2), b2: b64ToF32(w.b2),
+  };
+}
+
+function lmForward(p, ctxIds) {
+  var cfg = p.cfg, V = p.vocab.length, CD = cfg.ctx * cfg.emb;
+  var x = new Float32Array(CD);
+  for (var t = 0; t < cfg.ctx; t++) {
+    var base = ctxIds[t] * cfg.emb;
+    for (var d = 0; d < cfg.emb; d++) x[t * cfg.emb + d] = p.E[base + d];
+  }
+  var h = new Float32Array(cfg.hidden);
+  for (var k = 0; k < cfg.hidden; k++) {
+    var s = 0;
+    for (var i = 0; i < CD; i++) s += p.W1[k * CD + i] * x[i];
+    h[k] = Math.tanh(s + p.b1[k]);
+  }
+  var logits = new Float32Array(V);
+  logits.set(p.b2);
+  for (var k2 = 0; k2 < cfg.hidden; k2++) {
+    var hk = h[k2]; if (hk === 0) continue;
+    var b2 = k2 * V;
+    for (var j = 0; j < V; j++) logits[j] += hk * p.W2[b2 + j];
+  }
+  return logits;
+}
+
+function inferText(p, prompt, temp, max) {
+  var cfg = p.cfg, map = new Map();
+  p.vocab.forEach(function (c, i) { map.set(c, i); });
+  var win = [];
+  for (var i = 0; i < prompt.length; i++) win.push(map.has(prompt[i]) ? map.get(prompt[i]) : 0);
+  while (win.length < cfg.ctx) win.unshift(win.length ? win[0] : 0);
+  var out = '';
+  for (var step = 0; step < max; step++) {
+    var ctxIds = Int32Array.from(win.slice(-cfg.ctx));
+    var probs = softmaxArr(lmForward(p, ctxIds));
+    var idx = Array.from(probs.keys()).sort(function (a, b) { return probs[b] - probs[a]; }).slice(0, 12);
+    var scaled = idx.map(function (q) { return Math.pow(probs[q], 1 / Math.max(temp, 0.05)); });
+    var sum = scaled.reduce(function (a, b) { return a + b; }, 0);
+    var rr = Math.random() * sum, pick = idx[0];
+    for (var j = 0; j < idx.length; j++) { rr -= scaled[j]; if (rr <= 0) { pick = idx[j]; break; } }
+    out += p.vocab[pick];
+    win.push(pick);
+  }
+  return out;
+}
+/*INFER-END*/
+
+(function () {
+  var model = JSON.parse(document.getElementById('model-json').textContent);
+  var chat = document.getElementById('chat');
+  var form = document.getElementById('composer');
+  var input = document.getElementById('msg');
+  var tempRow = document.getElementById('temprow');
+  var tempEl = document.getElementById('temp');
+  var tempOut = document.getElementById('tempv');
+  var isChat = model.kind === 'chat';
+  var prepared = isChat ? prepareChat(model) : prepareText(model);
+
+  tempRow.hidden = isChat;
+  input.placeholder = isChat ? 'Say something' : 'Start a sentence';
+  document.getElementById('send').textContent = isChat ? 'Send' : 'Write';
+
+  tempEl.addEventListener('input', function () { tempOut.textContent = Number(tempEl.value).toFixed(2); });
+
+  function bubble(text, who, meta) {
+    var d = document.createElement('div');
+    d.className = 'b ' + who;
+    d.textContent = text;
+    if (meta) {
+      var m = document.createElement('span');
+      m.className = 'meta';
+      m.textContent = meta;
+      d.appendChild(m);
+    }
+    chat.appendChild(d);
+    window.scrollTo(0, document.body.scrollHeight);
+  }
+
+  if (!isChat) bubble('Write a few words and I will continue in the style of the text I was trained on.', 'bot');
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var q = input.value.trim();
+    if (!q) return;
+    bubble(q, 'me');
+    input.value = '';
+    if (isChat) {
+      var r = inferChat(prepared, q);
+      bubble(r.text, 'bot', 'match ' + r.score.toFixed(2));
+    } else {
+      var out = inferText(prepared, q, Number(tempEl.value), 320);
+      bubble(q + out, 'bot');
+    }
+  });
+})();
+</script>
+</body>
+</html>

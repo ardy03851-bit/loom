@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" data-theme="sea">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Loom</title>
+<meta name="description" content="Teach a small AI model on your iPad. Real training, real weights, runs offline. Free.">
+<meta name="theme-color" content="#eef4f2">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Loom">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icons/icon-180.png">
+<link rel="icon" href="./icons/icon-192.png">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"></div>
+<div class="blob one" aria-hidden="true"></div>
+<div class="blob two" aria-hidden="true"></div>
+<div class="blob three" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+
+<div id="app" role="main">
+  <div class="view">
+    <div class="wrap">
+      <div class="home-head" style="padding-top:60px">
+        <div class="mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 8h16"/><path d="M4 16h16"/><path d="M9 4v16"/><path d="M15 4v16"/></svg>
+        </div>
+        <h1 class="thin muted">Loading</h1>
+      </div>
+    </div>
+  </div>
+</div>
+
+<noscript>
+  <p style="padding:24px;font-family:system-ui">This app needs JavaScript. It runs the training itself, in your browser.</p>
+</noscript>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>
